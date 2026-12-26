@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -84,14 +85,34 @@ class UsysCoordinator(DataUpdateCoordinator[dict[str, Meter]]):
         self.found_meters = set(meters)
         excluded = self.config_entry.options.get(CONF_EXCLUDED_METERS, [])
         tracked = {name: meter for name, meter in meters.items() if name not in excluded}
+        if self.hass.state is CoreState.running:
+            await self._store_statistics(tracked)
+        else:
+            self._store_statistics_after_start(tracked)
+        return tracked
+
+    def _store_statistics_after_start(self, meters: dict[str, Meter]) -> None:
+        """The recorder stores nothing until Home Assistant has started.
+
+        Waiting for it here would block the start, which waits for this integration.
+        """
+
+        @callback
+        def store(hass: HomeAssistant) -> None:
+            self.config_entry.async_create_background_task(
+                hass, self._store_statistics(meters), f"{DOMAIN} statistics after start"
+            )
+
+        self.config_entry.async_on_unload(async_at_started(self.hass, store))
+
+    async def _store_statistics(self, meters: dict[str, Meter]) -> None:
         try:
-            await self._import_statistics(tracked)
+            await self._import_statistics(meters)
         except PortalError as err:
             # The sensors are fine. The next load tries again, nothing is lost.
             _LOGGER.warning("Loading older readings failed, will try again later: %s", err)
         except Exception:
             _LOGGER.exception("Storing statistics failed, will try again later")
-        return tracked
 
     async def _import_statistics(self, meters: dict[str, Meter]) -> None:
         statistics = {

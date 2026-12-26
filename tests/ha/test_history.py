@@ -1,6 +1,8 @@
 """Hourly statistics: correct hours, no duplicates, no jumps."""
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.recorder import get_instance
@@ -8,6 +10,8 @@ from homeassistant.components.recorder.statistics import (
     list_statistic_ids,
     statistics_during_period,
 )
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState
 from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
 
 from custom_components.usys_water.portal import Meter, Period, PortalConnectionError
@@ -147,3 +151,22 @@ async def test_monthly_totals(hass, entry, source):
     # September since installation, then October with 745 hours.
     assert months[1] == 7.45
     assert sum(months) == pytest.approx(10)
+
+
+async def test_start_of_home_assistant_is_not_blocked(hass, entry, source):
+    started = asyncio.Event()
+
+    # Like the real recorder, which stores nothing until Home Assistant has started.
+    async def wait_for_start(self):
+        await started.wait()
+
+    with patch.object(type(get_instance(hass)), "async_block_till_done", wait_for_start):
+        hass.set_state(CoreState.starting)
+        async with asyncio.timeout(10):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+        assert entry.runtime_data.data
+        hass.set_state(CoreState.running)
+        started.set()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert len(await rows(hass)) == 401
