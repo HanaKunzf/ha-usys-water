@@ -1,0 +1,168 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Vyberte vodárnu",
+        "description": "Integrace čte údaje chytrých vodoměrů ze zákaznického portálu vodárny. Je neoficiální a nemá s vodárnou žádnou vazbu.",
+        "data": {
+          "utility": "Vodárna"
+        },
+        "data_description": {
+          "utility": "Pokud vaše vodárna v seznamu není, ale používá stejný systém portálu (USYS), zvolte „Jiná“ a zadejte jeho adresu."
+        }
+      },
+      "portal": {
+        "title": "Adresa portálu",
+        "description": "Zadejte adresu zákaznického portálu. Než se integrace zeptá na heslo, adresu ověří. Ani u stejného systému není jisté, že půjde údaje vodoměru načíst.",
+        "data": {
+          "base_url": "Adresa"
+        },
+        "data_description": {
+          "base_url": "Stránka, na které se přihlašujete, začínající https://"
+        }
+      },
+      "login": {
+        "title": "Přihlášení: {portal}",
+        "description": "Použijte stejné přihlašovací údaje jako na webu portálu. Uloží se v Home Assistantu a odesílají se pouze portálu.",
+        "data": {
+          "email": "E-mail",
+          "password": "Heslo"
+        },
+        "data_description": {
+          "email": "E-mail vašeho účtu na portálu",
+          "password": "Heslo k vašemu účtu na portálu"
+        }
+      },
+      "meters": {
+        "title": "Vyberte vodoměry",
+        "description": "Na vašem účtu je více vodoměrů.",
+        "data": {
+          "meters": "Vodoměry"
+        },
+        "data_description": {
+          "meters": "Vodoměry, které přibudou později, například po výměně, se přidají automaticky."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Nové přihlášení",
+        "description": "{portal} už nepřijímá uložené heslo pro {email}. Nejdřív ho ověřte na webu portálu; opakované chybné pokusy by mohly účet zablokovat.",
+        "data": {
+          "password": "Heslo"
+        },
+        "data_description": {
+          "password": "Aktuální heslo k vašemu účtu na portálu"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "K portálu se nelze připojit. Zkuste to později.",
+      "invalid_auth": "Portál přihlášení nepřijal. Zkontrolujte e-mail a heslo.",
+      "invalid_url": "Zadejte platnou adresu začínající https://",
+      "no_meters": "Přihlášení proběhlo, ale nebyly nalezeny žádné odečty chytrého vodoměru.",
+      "select_meter": "Vyberte alespoň jeden vodoměr.",
+      "unknown": "Neočekávaná chyba. Podrobnosti najdete v logu.",
+      "unsupported_portal": "Tento portál není podporovaný, nebo se změnil."
+    },
+    "abort": {
+      "already_configured": "Tento účet už je nastavený.",
+      "reauth_successful": "Nové heslo bylo uloženo."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nastavení",
+        "data": {
+          "interval_hours": "Načítat data každých",
+          "leak_window_hours": "Podezření na únik: počet hodin",
+          "leak_tolerance_l": "Podezření na únik: tolerance",
+          "daily_limit_l": "Denní limit",
+          "price_per_m3": "Cena vody",
+          "meters": "Vodoměry"
+        },
+        "data_description": {
+          "interval_hours": "Každé načtení obsahuje všechny hodinové odečty od toho předchozího, takže delší interval neubírá na podrobnosti. Berte prosím ohled na portál.",
+          "leak_window_hours": "Upozorní, když v posledních tolika hodinách nebyla ani jedna bez odběru.",
+          "leak_tolerance_l": "Hodina se spotřebou do tohoto množství se stále počítá jako hodina bez odběru.",
+          "daily_limit_l": "Upozorní, když denní spotřeba limit překročí. Prázdné pole upozornění vypne.",
+          "price_per_m3": "Celková cena za m³ včetně stočného a DPH. První cena platí pro celou dosavadní spotřebu, pozdější změna jen pro vodu odebranou od té chvíle. Prázdné pole výpočet nákladů vypne.",
+          "meters": "Vodoměry, které přibudou později, například po výměně, se přidají automaticky."
+        }
+      }
+    },
+    "error": {
+      "select_meter": "Vyberte alespoň jeden vodoměr."
+    }
+  },
+  "selector": {
+    "utility": {
+      "options": {
+        "vak_beroun": "VAK Beroun",
+        "other": "Jiná (zadat adresu)"
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_auth": {
+      "message": "Portál přihlášení nepřijal."
+    },
+    "update_failed": {
+      "message": "Načtení dat z portálu se nezdařilo: {error}"
+    }
+  },
+  "device": {
+    "meter": {
+      "name": "Vodoměr {number}"
+    },
+    "meter_cost": {
+      "name": "Vodoměr {number} – náklady"
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "suspected_leak": {
+        "name": "Podezření na únik",
+        "state_attributes": {
+          "lowest_hour_l": {
+            "name": "Nejnižší hodinová spotřeba (L)"
+          }
+        }
+      },
+      "excessive_daily_use": {
+        "name": "Nadměrná denní spotřeba",
+        "state_attributes": {
+          "date": {
+            "name": "Datum"
+          },
+          "use_l": {
+            "name": "Spotřeba (L)"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "meter_reading": {
+        "name": "Stav vodoměru"
+      },
+      "last_day": {
+        "name": "Poslední celý den",
+        "state_attributes": {
+          "date": {
+            "name": "Datum"
+          }
+        }
+      },
+      "this_month": {
+        "name": "Tento měsíc",
+        "state_attributes": {
+          "since": {
+            "name": "Počítáno od"
+          }
+        }
+      },
+      "last_reading": {
+        "name": "Poslední odečet"
+      }
+    }
+  }
+}

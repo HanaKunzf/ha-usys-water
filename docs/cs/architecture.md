@@ -1,0 +1,65 @@
+# Architektura: jedna integrace, více vodáren
+
+[English](../architecture.md)
+
+Stav: odsouhlaseno, ve vývoji. Nahrazuje rozsah omezený na Beroun
+v [zadání](../../zadani-ha-vak-beroun.md); jeho ostatní požadavky platí dál.
+
+## Co je společné
+
+Zákaznický portál `InternetUSYS` používá několik českých vodáren. Přihlašovací formulář mají
+stejný, zdroj dat chytrých vodoměrů se ale může lišit:
+
+| Vodárna | Portál | Data vodoměru |
+|---|---|---|
+| VAK Beroun | `https://zakaznik.vakberoun.cz` | Stránka portálu `ProfileData.aspx`, viz [api.md](api.md) |
+| VAK Pardubice | `https://zakaznik.vakpce.cz` | Stránka portálu `ProfileData.aspx` (podle vak-pardubice-vodomer) |
+| BVK Brno | `https://zis.bvk.cz` | SUEZ eMIS (podle bvk_water_monitor) |
+| OVAK Ostrava | `https://zis.ovak.cz` | SUEZ eMIS (podle ovak-water) |
+
+## Návrh
+
+- **Doména:** `usys_water`, uživatelům se zobrazí „České vodárenské portály (USYS)“. Samotná
+  doména se neváže na Česko, protože portál má v sobě připravené i další jazyky.
+- **Jazyky:** angličtina a čeština, v uživatelském rozhraní i v dokumentaci.
+- **Nastavení:** vybrat známou vodárnu, nebo „Jiná“ a zadat základní adresu portálu, potom
+  e-mail a heslo.
+- **Klient portálu:** dostane základní adresu; řeší přihlášení, relaci a navigaci.
+- **Zdroj dat:** malé rozhraní, které vrací vodoměry a odečty s časem. Každý zdroj (stránka
+  portálu, SUEZ, ...) je jedna implementace. Nejdřív vznikne jen ta pro Beroun.
+- **Vše ostatní** (entity, statistiky, hlídání úniku) pracuje jen s odečty a o konkrétní
+  vodárně nic neví.
+- **Identita:** záznamy integrace, zařízení a statistiky se rozlišují i podle adresy portálu,
+  nejen podle účtu nebo vodoměru, protože čísla vodoměrů se mezi vodárnami mohou opakovat.
+
+## Stahování
+
+- Interval si uživatel nastaví v možnostech integrace a může ho kdykoli změnit bez restartu:
+  výchozí 6 hodin (4× denně), nejméně 1 hodina, nejvíce 24 hodin.
+- Ke každému čekání se přidá náhodně až 10 minut, aby se všechny neptaly portálu ve stejnou chvíli.
+  Podmínky užití jsme nenašli; nízká četnost je projev ohleduplnosti.
+- Každé stažení vrátí všechny hodinové odečty za zvolené období, takže delší interval
+  neubírá na podrobnosti. Vynechaná stažení doplní nejbližší úspěšné.
+- Běžné stažení používá výchozí období portálu (v našem testu jeden měsíc), které nevyžaduje
+  další požadavek. Delší období se načítá jen při prvním importu nebo po delší mezeře.
+- Po chybě počkat 30 minut a pokaždé dvakrát déle, nejvýše však běžný interval. Při startu
+  to vyžaduje Home Assistant **2026.12**, což je minimální verze: starší verze požadovanou
+  prodlevu ignorují a zkoušejí to znovu během sekund.
+- Relaci používat, dokud platí; při chybách interval prodlužovat; odmítnuté přihlášení nikdy
+  neopakovat.
+
+## Verze smlouvy
+
+Portál může jedno odběrné místo uvést vícekrát: účetní systém vytvoří novou verzi smlouvy po
+změně, na kterou je navázána fakturace (pevná složka ceny, kód ceny, ...). Řádky seznamu proto
+**nejsou** samostatná odběrná místa. Zařízení určovat podle vodoměru, řádky vedoucí ke stejnému
+vodoměru sloučit a jejich odečty nikdy nesčítat. Který řádek obsahuje aktuální data, je nutné
+ověřit, ne odvozovat z pořadí.
+
+## Pravidla pro vlastní adresu
+
+- Pouze HTTPS, zkráceno na schéma, server a případnou cestu. Bez přihlašovacích údajů v adrese.
+- Než se integrace zeptá na heslo, ověří, že stránka je přihlašovací formulář InternetUSYS.
+- Heslo nikdy neposílat na jiný server, ani po přesměrování.
+- Pokud přihlášení projde, ale není nalezen známý zdroj dat, jasně to oznámit. Nic nehádat.
+- Vodárnu označit za podporovanou, až když ji někdo ověří se skutečným účtem.

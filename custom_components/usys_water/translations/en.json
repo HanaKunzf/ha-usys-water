@@ -1,0 +1,168 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose your water utility",
+        "description": "The integration reads smart water meter data from the utility's customer portal. It is unofficial and not affiliated with the utility.",
+        "data": {
+          "utility": "Utility"
+        },
+        "data_description": {
+          "utility": "If yours is not listed but uses the same portal system (USYS), choose \"Other\" and enter its address."
+        }
+      },
+      "portal": {
+        "title": "Portal address",
+        "description": "Enter the address of the customer portal. It is checked before you are asked for a password. A matching portal does not guarantee that meter data can be read.",
+        "data": {
+          "base_url": "Address"
+        },
+        "data_description": {
+          "base_url": "The page where you log in, starting with https://"
+        }
+      },
+      "login": {
+        "title": "Log in to {portal}",
+        "description": "Use the same login as on the portal's website. It is stored in Home Assistant and sent only to the portal.",
+        "data": {
+          "email": "E-mail",
+          "password": "Password"
+        },
+        "data_description": {
+          "email": "The e-mail of your portal account",
+          "password": "The password of your portal account"
+        }
+      },
+      "meters": {
+        "title": "Choose meters",
+        "description": "Your account has several water meters.",
+        "data": {
+          "meters": "Meters"
+        },
+        "data_description": {
+          "meters": "Meters that appear later, for example after a replacement, are added automatically."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "{portal} no longer accepts the saved password for {email}. Check it on the portal's website first; repeated wrong attempts might lock the account.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The current password of your portal account"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The portal cannot be reached. Try again later.",
+      "invalid_auth": "The portal did not accept the login. Check the e-mail and password.",
+      "invalid_url": "Enter a valid address starting with https://",
+      "no_meters": "Login succeeded, but no smart meter readings were found.",
+      "select_meter": "Choose at least one meter.",
+      "unknown": "Unexpected error. See the log for details.",
+      "unsupported_portal": "This portal is not supported, or it has changed."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "reauth_successful": "The new password was saved."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Settings",
+        "data": {
+          "interval_hours": "Load data every",
+          "leak_window_hours": "Suspected leak: hours to check",
+          "leak_tolerance_l": "Suspected leak: tolerance",
+          "daily_limit_l": "Daily limit",
+          "price_per_m3": "Water price",
+          "meters": "Meters"
+        },
+        "data_description": {
+          "interval_hours": "Each load includes all hourly readings since the last one, so a longer interval loses no detail. Please be considerate of the portal.",
+          "leak_window_hours": "Warns when water was used in every one of the last this many hours.",
+          "leak_tolerance_l": "Hourly use up to this amount still counts as an hour without use.",
+          "daily_limit_l": "Warns when more is used in a day. Leave empty to turn this warning off.",
+          "price_per_m3": "Total price per m³, including sewage and VAT. The first price covers all past use, a later change only water used from then on. Leave empty to stop calculating costs.",
+          "meters": "Meters that appear later, for example after a replacement, are added automatically."
+        }
+      }
+    },
+    "error": {
+      "select_meter": "Choose at least one meter."
+    }
+  },
+  "selector": {
+    "utility": {
+      "options": {
+        "vak_beroun": "VAK Beroun",
+        "other": "Other (enter the address)"
+      }
+    }
+  },
+  "exceptions": {
+    "invalid_auth": {
+      "message": "The portal did not accept the login."
+    },
+    "update_failed": {
+      "message": "Loading data from the portal failed: {error}"
+    }
+  },
+  "device": {
+    "meter": {
+      "name": "Water meter {number}"
+    },
+    "meter_cost": {
+      "name": "Water meter {number} cost"
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "suspected_leak": {
+        "name": "Suspected leak",
+        "state_attributes": {
+          "lowest_hour_l": {
+            "name": "Lowest hourly use (L)"
+          }
+        }
+      },
+      "excessive_daily_use": {
+        "name": "Excessive daily use",
+        "state_attributes": {
+          "date": {
+            "name": "Date"
+          },
+          "use_l": {
+            "name": "Use (L)"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "meter_reading": {
+        "name": "Meter reading"
+      },
+      "last_day": {
+        "name": "Last complete day",
+        "state_attributes": {
+          "date": {
+            "name": "Date"
+          }
+        }
+      },
+      "this_month": {
+        "name": "This month",
+        "state_attributes": {
+          "since": {
+            "name": "Counted from"
+          }
+        }
+      },
+      "last_reading": {
+        "name": "Last reading"
+      }
+    }
+  }
+}

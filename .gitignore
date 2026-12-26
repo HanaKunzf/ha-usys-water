@@ -1,0 +1,26 @@
+# Secrets and captured traffic: never commit
+.env
+.env.*
+!.env.example
+captures/
+*.har
+*.har.*
+cookies*.txt
+secrets.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

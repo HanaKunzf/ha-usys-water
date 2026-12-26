@@ -1,0 +1,301 @@
+"""Setup, options and re-authentication in the user interface."""
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import voluptuous as vol
+from homeassistant.config_entries import (
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_BASE_URL,
+    CONF_DAILY_LIMIT,
+    CONF_EXCLUDED_METERS,
+    CONF_INTERVAL,
+    CONF_LEAK_TOLERANCE,
+    CONF_LEAK_WINDOW,
+    CONF_METERS,
+    CONF_PRICE,
+    CONF_PRICES,
+    CONF_UTILITY,
+    DEFAULT_INTERVAL,
+    DEFAULT_LEAK_TOLERANCE,
+    DEFAULT_LEAK_WINDOW,
+    DOMAIN,
+    MAX_INTERVAL,
+    MAX_LEAK_WINDOW,
+    MIN_INTERVAL,
+    MIN_LEAK_WINDOW,
+    OTHER_UTILITY,
+    UTILITIES,
+)
+from .coordinator import UsysConfigEntry, create_session
+from .portal import (
+    PortalAuthError,
+    PortalConnectionError,
+    PortalFormatError,
+    PortalNoDataError,
+    UsysPortal,
+    normalize_base_url,
+)
+from .usage import updated_prices
+
+_LOGGER = logging.getLogger(__name__)
+
+PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password"))
+
+
+def _number(low: float, high: float, step: float | Literal["any"], unit: str) -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=low, max=high, step=step, unit_of_measurement=unit, mode=NumberSelectorMode.BOX
+        )
+    )
+
+
+INTERVAL = vol.All(_number(MIN_INTERVAL, MAX_INTERVAL, 1, "h"), vol.Coerce(int))
+LEAK_WINDOW = vol.All(_number(MIN_LEAK_WINDOW, MAX_LEAK_WINDOW, 1, "h"), vol.Coerce(int))
+LEAK_TOLERANCE = _number(0, 1000, 0.1, "L")
+DAILY_LIMIT = _number(1, 1_000_000, 1, "L")
+
+
+def _meter_selector(meters: Iterable[str]) -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(options=sorted(meters), multiple=True, mode=SelectSelectorMode.LIST)
+    )
+
+
+async def _call_portal(
+    hass: HomeAssistant, action: str, base_url: str, email: str = "", password: str = ""
+) -> tuple[Any, str | None]:
+    """Run one client method. Return its result and an error key."""
+    session = create_session(hass)
+    try:
+        return await getattr(UsysPortal(session, base_url, email, password), action)(), None
+    except PortalAuthError:
+        return None, "invalid_auth"
+    except PortalConnectionError:
+        return None, "cannot_connect"
+    except PortalNoDataError:
+        return None, "no_meters"
+    except PortalFormatError:
+        return None, "unsupported_portal"
+    except Exception as err:  # noqa: BLE001
+        # No traceback: it could contain portal content.
+        _LOGGER.error("Unexpected error during setup: %s", type(err).__name__)
+        return None, "unknown"
+    finally:
+        session.detach()
+
+
+class UsysConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Add an account."""
+
+    VERSION = 1
+
+    def __init__(self) -> None:
+        self._title = ""
+        self._data: dict[str, Any] = {}
+        self._meters: list[str] = []
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: UsysConfigEntry) -> UsysOptionsFlow:
+        return UsysOptionsFlow()
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose a utility."""
+        if user_input is not None:
+            if user_input[CONF_UTILITY] == OTHER_UTILITY:
+                return await self.async_step_portal()
+            self._title, self._data[CONF_BASE_URL] = UTILITIES[user_input[CONF_UTILITY]]
+            return await self.async_step_login()
+        options = [SelectOptionDict(value=key, label=name) for key, (name, _) in UTILITIES.items()]
+        options.append(SelectOptionDict(value=OTHER_UTILITY, label=OTHER_UTILITY))
+        return self.async_show_form(
+            step_id="user",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_UTILITY, default=next(iter(UTILITIES))): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, translation_key=CONF_UTILITY, mode=SelectSelectorMode.LIST
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_portal(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Enter a portal address. It is checked before asking for a password."""
+        errors = {}
+        if user_input is not None:
+            try:
+                base_url = normalize_base_url(user_input[CONF_BASE_URL])
+            except ValueError:
+                errors[CONF_BASE_URL] = "invalid_url"
+            else:
+                _, error = await _call_portal(self.hass, "async_check_portal", base_url)
+                if error is None:
+                    known = (name for name, url in UTILITIES.values() if url == base_url)
+                    self._title = next(known, urlsplit(base_url).netloc)
+                    self._data[CONF_BASE_URL] = base_url
+                    return await self.async_step_login()
+                errors["base"] = error
+        schema = vol.Schema(
+            {vol.Required(CONF_BASE_URL): TextSelector(TextSelectorConfig(type=TextSelectorType.URL))}
+        )
+        return self.async_show_form(
+            step_id="portal",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            errors=errors,
+        )
+
+    async def async_step_login(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Log in and find meters."""
+        errors = {}
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            await self.async_set_unique_id(f"{self._data[CONF_BASE_URL]}|{email.lower()}")
+            self._abort_if_unique_id_configured()
+            meters, error = await _call_portal(
+                self.hass, "async_get_meters", self._data[CONF_BASE_URL], email, user_input[CONF_PASSWORD]
+            )
+            if error is None:
+                self._data |= {CONF_EMAIL: email, CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                self._meters = sorted(meters)
+                if len(self._meters) > 1:
+                    return await self.async_step_meters()
+                return self._create([])
+            errors["base"] = error
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_EMAIL): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+                ),
+                vol.Required(CONF_PASSWORD): PASSWORD,
+            }
+        )
+        suggested = {CONF_EMAIL: user_input[CONF_EMAIL]} if user_input else None
+        return self.async_show_form(
+            step_id="login",
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
+            description_placeholders={"portal": self._title},
+        )
+
+    async def async_step_meters(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose meters when there are several."""
+        errors = {}
+        if user_input is not None:
+            if user_input[CONF_METERS]:
+                return self._create([m for m in self._meters if m not in user_input[CONF_METERS]])
+            errors[CONF_METERS] = "select_meter"
+        return self.async_show_form(
+            step_id="meters",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_METERS, default=self._meters): _meter_selector(self._meters)}
+            ),
+            errors=errors,
+        )
+
+    def _create(self, excluded: list[str]) -> ConfigFlowResult:
+        return self.async_create_entry(
+            title=self._title,
+            data=self._data,
+            options={CONF_INTERVAL: DEFAULT_INTERVAL, CONF_EXCLUDED_METERS: excluded},
+        )
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """The portal rejected the stored password."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Enter a new password."""
+        entry = self._get_reauth_entry()
+        errors = {}
+        if user_input is not None:
+            _, error = await _call_portal(
+                self.hass,
+                "async_login",
+                entry.data[CONF_BASE_URL],
+                entry.data[CONF_EMAIL],
+                user_input[CONF_PASSWORD],
+            )
+            if error is None:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}
+                )
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD}),
+            errors=errors,
+            description_placeholders={"email": entry.data[CONF_EMAIL], "portal": entry.title},
+        )
+
+
+class UsysOptionsFlow(OptionsFlowWithReload):
+    """Change the interval, the leak rules, the price and the tracked meters."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        options = self.config_entry.options
+        excluded = set(options.get(CONF_EXCLUDED_METERS, []))
+        found: set[str] = set()
+        if self.config_entry.state is ConfigEntryState.LOADED:
+            found = self.config_entry.runtime_data.found_meters
+        meters = found | excluded
+        # Without a connection the meters are unknown; do not offer them.
+        choose_meters = bool(found) and len(meters) > 1
+        prices = options.get(CONF_PRICES, [])
+        errors = {}
+        if user_input is not None:
+            if choose_meters:
+                excluded = meters - set(user_input[CONF_METERS])
+            if choose_meters and not user_input[CONF_METERS]:
+                errors[CONF_METERS] = "select_meter"
+            else:
+                # An emptied daily limit is not in the input, which turns its warning off.
+                data = {k: v for k, v in user_input.items() if k not in (CONF_METERS, CONF_PRICE)}
+                data[CONF_EXCLUDED_METERS] = sorted(excluded)
+                if prices := updated_prices(prices, user_input.get(CONF_PRICE), dt_util.utcnow()):
+                    data[CONF_PRICES] = prices
+                return self.async_create_entry(data=data)
+        schema: dict[Any, Any] = {
+            vol.Required(CONF_INTERVAL, default=DEFAULT_INTERVAL): INTERVAL,
+            vol.Required(CONF_LEAK_WINDOW, default=DEFAULT_LEAK_WINDOW): LEAK_WINDOW,
+            vol.Required(CONF_LEAK_TOLERANCE, default=DEFAULT_LEAK_TOLERANCE): LEAK_TOLERANCE,
+            vol.Optional(CONF_DAILY_LIMIT): DAILY_LIMIT,
+            vol.Optional(CONF_PRICE): _number(0.01, 1_000_000, "any", f"{self.hass.config.currency}/m³"),
+        }
+        if choose_meters:
+            schema[vol.Required(CONF_METERS, default=sorted(meters - excluded))] = _meter_selector(meters)
+        current = {**options, CONF_PRICE: prices[-1]["price"]} if prices else options
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(schema), current if user_input is None else user_input
+            ),
+            errors=errors,
+        )
