@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
+from datetime import date
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    DateSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -38,6 +40,7 @@ from .const import (
     CONF_LEAK_WINDOW,
     CONF_METERS,
     CONF_PRICE,
+    CONF_PRICE_FROM,
     CONF_PRICES,
     CONF_UTILITY,
     DEFAULT_INTERVAL,
@@ -65,6 +68,14 @@ from .usage import updated_prices
 _LOGGER = logging.getLogger(__name__)
 
 PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password"))
+LOGIN = vol.Schema(
+    {
+        vol.Required(CONF_EMAIL): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+        ),
+        vol.Required(CONF_PASSWORD): PASSWORD,
+    }
+)
 
 
 def _number(low: float, high: float, step: float | Literal["any"], unit: str) -> NumberSelector:
@@ -189,18 +200,10 @@ class UsysConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_meters()
                 return self._create([])
             errors["base"] = error
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_EMAIL): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
-                ),
-                vol.Required(CONF_PASSWORD): PASSWORD,
-            }
-        )
         suggested = {CONF_EMAIL: user_input[CONF_EMAIL]} if user_input else None
         return self.async_show_form(
             step_id="login",
-            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            data_schema=self.add_suggested_values_to_schema(LOGIN, suggested),
             errors=errors,
             description_placeholders={"portal": self._title},
         )
@@ -255,6 +258,34 @@ class UsysConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"email": entry.data[CONF_EMAIL], "portal": entry.title},
         )
 
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Change the e-mail or password without waiting for the portal to reject them."""
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        email = entry.data[CONF_EMAIL]
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            unique_id = f"{entry.data[CONF_BASE_URL]}|{email.lower()}"
+            await self.async_set_unique_id(unique_id)
+            if unique_id != entry.unique_id:
+                self._abort_if_unique_id_configured()
+            _, error = await _call_portal(
+                self.hass, "async_login", entry.data[CONF_BASE_URL], email, user_input[CONF_PASSWORD]
+            )
+            if error is None:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    unique_id=unique_id,
+                    data_updates={CONF_EMAIL: email, CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                )
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(LOGIN, {CONF_EMAIL: email}),
+            errors=errors,
+            description_placeholders={"portal": entry.title},
+        )
+
 
 class UsysOptionsFlow(OptionsFlowWithReload):
     """Change the interval, the leak rules, the price and the tracked meters."""
@@ -277,9 +308,15 @@ class UsysOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_METERS] = "select_meter"
             else:
                 # An emptied daily limit is not in the input, which turns its warning off.
-                data = {k: v for k, v in user_input.items() if k not in (CONF_METERS, CONF_PRICE)}
+                separate = (CONF_METERS, CONF_PRICE, CONF_PRICE_FROM)
+                data = {k: v for k, v in user_input.items() if k not in separate}
                 data[CONF_EXCLUDED_METERS] = sorted(excluded)
-                if prices := updated_prices(prices, user_input.get(CONF_PRICE), dt_util.utcnow()):
+                valid_from = None
+                if day := user_input.get(CONF_PRICE_FROM):
+                    valid_from = dt_util.start_of_local_day(date.fromisoformat(day))
+                if prices := updated_prices(
+                    prices, user_input.get(CONF_PRICE), dt_util.utcnow(), valid_from
+                ):
                     data[CONF_PRICES] = prices
                 return self.async_create_entry(data=data)
         schema: dict[Any, Any] = {
@@ -288,6 +325,7 @@ class UsysOptionsFlow(OptionsFlowWithReload):
             vol.Required(CONF_LEAK_TOLERANCE, default=DEFAULT_LEAK_TOLERANCE): LEAK_TOLERANCE,
             vol.Optional(CONF_DAILY_LIMIT): DAILY_LIMIT,
             vol.Optional(CONF_PRICE): _number(0.01, 1_000_000, "any", f"{self.hass.config.currency}/m³"),
+            vol.Optional(CONF_PRICE_FROM): DateSelector(),
         }
         if choose_meters:
             schema[vol.Required(CONF_METERS, default=sorted(meters - excluded))] = _meter_selector(meters)

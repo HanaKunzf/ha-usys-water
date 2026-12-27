@@ -243,6 +243,10 @@ class UsysPortal:
         async with self._lock:
             await self._login()
 
+    def allow_login(self) -> None:
+        """Permit one more attempt after a rejected login. The caller limits how often."""
+        self._rejected = False
+
     async def async_get_meters(self, period: Period = Period.MONTH) -> dict[str, Meter]:
         """Read all meters of the account, logging in only when needed."""
         async with self._lock:

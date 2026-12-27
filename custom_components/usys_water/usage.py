@@ -87,20 +87,27 @@ def highest_recent_day(readings: Mapping[datetime, Decimal], tz: tzinfo) -> tupl
 
 
 def updated_prices(
-    prices: Sequence[Mapping[str, Any]], price: float | None, now: datetime
+    prices: Sequence[Mapping[str, Any]], price: float | None, now: datetime,
+    valid_from: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Price history after the user enters a price. Without a price it is forgotten."""
+    """Price history after the user enters a price. Without a price it is forgotten.
+
+    The price replaces everything from valid_from on, or from now on without it. The
+    first price always covers all older use, so its date does not matter.
+    """
     if price is None:
         return []
     result = [dict(item) for item in prices]
     if not result:
         return [{"from": None, "price": price}]
+    if valid_from is None and result[-1]["price"] == price:
+        return result
+    start = (valid_from or now).astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    while len(result) > 1 and datetime.fromisoformat(result[-1]["from"]) >= start:
+        result.pop()
     if result[-1]["price"] == price:
         return result
-    hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0).isoformat()
-    if result[-1]["from"] == hour:
-        result.pop()
-    return [*result, {"from": hour, "price": price}]
+    return [*result, {"from": start.isoformat(), "price": price}]
 
 
 def running_costs(

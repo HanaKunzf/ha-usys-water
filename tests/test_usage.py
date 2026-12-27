@@ -143,6 +143,24 @@ def test_price_history():
     assert updated_prices(second, None, now) == []
 
 
+def test_price_valid_from_a_day():
+    now = datetime(2027, 1, 10, 10, 20, tzinfo=UTC)
+    new_year = datetime(2027, 1, 1, tzinfo=PRAGUE)
+    first = [{"from": None, "price": 100}]
+    expected = [*first, {"from": "2026-12-31T23:00:00+00:00", "price": 120}]
+    assert updated_prices(first, 120, now, new_year) == expected
+    # Entered late without a date, then corrected.
+    late = updated_prices(first, 120, now)
+    assert late[-1]["from"] == "2027-01-10T10:00:00+00:00"
+    assert updated_prices(late, 120, now, new_year) == expected
+    # A price entered in advance stays when other settings are saved.
+    before = datetime(2026, 12, 20, tzinfo=UTC)
+    assert updated_prices(expected, 120, before) == expected
+    # Taken back: the old price continues.
+    assert updated_prices(expected, 100, now, new_year) == first
+    assert updated_prices([], 100, now, new_year) == first
+
+
 def test_running_costs():
     start = datetime(2027, 1, 1, 8, tzinfo=UTC)
     totals = [(start + timedelta(hours=h), float(h)) for h in range(5)]
