@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -63,7 +63,7 @@ from .portal import (
     UsysPortal,
     normalize_base_url,
 )
-from .usage import updated_prices
+from .usage import current_price, updated_prices
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,6 +96,17 @@ def _meter_selector(meters: Iterable[str]) -> SelectSelector:
     return SelectSelector(
         SelectSelectorConfig(options=sorted(meters), multiple=True, mode=SelectSelectorMode.LIST)
     )
+
+
+def _describe_prices(prices: Iterable[Mapping[str, Any]], currency: str) -> str:
+    """All prices with the day of their change, for example "100, 120 (2027-01-01) CZK/m³"."""
+    texts = []
+    for item in prices:
+        text = f"{item['price']:g}"
+        if item["from"]:
+            text += f" ({dt_util.as_local(datetime.fromisoformat(item['from'])).date()})"
+        texts.append(text)
+    return f"{', '.join(texts)} {currency}/m³" if texts else "–"
 
 
 async def _call_portal(
@@ -269,8 +280,10 @@ class UsysConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(unique_id)
             if unique_id != entry.unique_id:
                 self._abort_if_unique_id_configured()
+            # Another e-mail can mean another account, so check that it has a smart meter.
+            action = "async_login" if unique_id == entry.unique_id else "async_get_meters"
             _, error = await _call_portal(
-                self.hass, "async_login", entry.data[CONF_BASE_URL], email, user_input[CONF_PASSWORD]
+                self.hass, action, entry.data[CONF_BASE_URL], email, user_input[CONF_PASSWORD]
             )
             if error is None:
                 return self.async_update_reload_and_abort(
@@ -300,13 +313,17 @@ class UsysOptionsFlow(OptionsFlowWithReload):
         # Without a connection the meters are unknown; do not offer them.
         choose_meters = bool(found) and len(meters) > 1
         prices = options.get(CONF_PRICES, [])
+        currency = self.hass.config.currency
         errors = {}
         if user_input is not None:
             if choose_meters:
                 excluded = meters - set(user_input[CONF_METERS])
             if choose_meters and not user_input[CONF_METERS]:
                 errors[CONF_METERS] = "select_meter"
-            else:
+            if user_input.get(CONF_PRICE_FROM) and user_input.get(CONF_PRICE) is None:
+                # Clearing the price forgets all prices. With a day it is rather a mistake.
+                errors[CONF_PRICE] = "price_missing"
+            if not errors:
                 # An emptied daily limit is not in the input, which turns its warning off.
                 separate = (CONF_METERS, CONF_PRICE, CONF_PRICE_FROM)
                 data = {k: v for k, v in user_input.items() if k not in separate}
@@ -324,16 +341,18 @@ class UsysOptionsFlow(OptionsFlowWithReload):
             vol.Required(CONF_LEAK_WINDOW, default=DEFAULT_LEAK_WINDOW): LEAK_WINDOW,
             vol.Required(CONF_LEAK_TOLERANCE, default=DEFAULT_LEAK_TOLERANCE): LEAK_TOLERANCE,
             vol.Optional(CONF_DAILY_LIMIT): DAILY_LIMIT,
-            vol.Optional(CONF_PRICE): _number(0.01, 1_000_000, "any", f"{self.hass.config.currency}/m³"),
+            vol.Optional(CONF_PRICE): _number(0.01, 1_000_000, "any", f"{currency}/m³"),
             vol.Optional(CONF_PRICE_FROM): DateSelector(),
         }
         if choose_meters:
             schema[vol.Required(CONF_METERS, default=sorted(meters - excluded))] = _meter_selector(meters)
-        current = {**options, CONF_PRICE: prices[-1]["price"]} if prices else options
+        price = current_price(prices, dt_util.utcnow())
+        current = options if price is None else {**options, CONF_PRICE: price}
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
                 vol.Schema(schema), current if user_input is None else user_input
             ),
             errors=errors,
+            description_placeholders={"prices": _describe_prices(prices, currency)},
         )

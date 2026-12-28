@@ -39,11 +39,19 @@ type UsysConfigEntry = ConfigEntry[UsysCoordinator]
 # Entries whose last login was rejected. Kept outside the coordinator, because every
 # attempt to set up an entry creates a new one, which would try the password forever.
 REJECTED: HassKey[set[str]] = HassKey(f"{DOMAIN}_rejected")
+# Failed loads of older history in a row, by entry. Also survives a reload.
+HISTORY_FAILED: HassKey[dict[str, int]] = HassKey(f"{DOMAIN}_history_failed")
 
 
 def history_issue_id(entry_id: str) -> str:
     """ID of the repair issue about missing older history."""
     return f"history_failed_{entry_id}"
+
+
+def forget_history_failures(hass: HomeAssistant, entry_id: str) -> None:
+    """Start counting again and withdraw the message."""
+    hass.data.get(HISTORY_FAILED, {}).pop(entry_id, None)
+    ir.async_delete_issue(hass, DOMAIN, history_issue_id(entry_id))
 
 
 def meter_id(entry: UsysConfigEntry, meter_name: str) -> str:
@@ -64,7 +72,6 @@ class UsysCoordinator(DataUpdateCoordinator[dict[str, Meter]]):
     def __init__(self, hass: HomeAssistant, entry: UsysConfigEntry) -> None:
         self._interval = timedelta(hours=entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL))
         self._failures = 0
-        self._history_failures = 0
         self.found_meters: set[str] = set()
         self.portal = UsysPortal(
             create_session(hass),
@@ -153,36 +160,43 @@ class UsysCoordinator(DataUpdateCoordinator[dict[str, Meter]]):
             except PortalError as err:
                 # The sensors are fine. The next load tries again, nothing is lost.
                 _LOGGER.warning("Loading older readings failed, will try again later: %s", err)
-                self._history_failed(err)
+                self._history_failed(str(err))
                 # Meters that already have their history do not have to wait.
                 meters = {name: meter for name, meter in meters.items() if name not in incomplete}
             else:
-                self._history_loaded()
+                # Importing a meter without its history would look complete next time.
+                if missing := [name for name in incomplete if name not in history]:
+                    _LOGGER.warning("Older readings of %d meter(s) are missing", len(missing))
+                    self._history_failed(f"no older readings of {len(missing)} meter(s)")
+                    meters = {name: meter for name, meter in meters.items() if name not in missing}
+                else:
+                    self._history_loaded()
         else:
             self._history_loaded()
         for name, meter in meters.items():
             readings = meter.readings
-            if name in incomplete and name in history:
+            if name in incomplete:
                 readings = history[name].readings | readings
             imported = await statistics[name].async_import(readings)
             if prices := self.config_entry.options.get(CONF_PRICES):
                 await statistics[name].async_import_costs(prices, imported)
 
-    def _history_failed(self, err: PortalError) -> None:
+    def _history_failed(self, error: str) -> None:
         """Without older history the Energy panel gets nothing, so do not leave it to the log."""
-        self._history_failures += 1
-        if self._history_failures < HISTORY_FAILURES:
+        failures = self.hass.data.setdefault(HISTORY_FAILED, {})
+        entry_id = self.config_entry.entry_id
+        failures[entry_id] = failures.get(entry_id, 0) + 1
+        if failures[entry_id] < HISTORY_FAILURES:
             return
         ir.async_create_issue(
             self.hass,
             DOMAIN,
-            history_issue_id(self.config_entry.entry_id),
+            history_issue_id(entry_id),
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key="history_failed",
-            translation_placeholders={"title": self.config_entry.title, "error": str(err)},
+            translation_placeholders={"title": self.config_entry.title, "error": error},
         )
 
     def _history_loaded(self) -> None:
-        self._history_failures = 0
-        ir.async_delete_issue(self.hass, DOMAIN, history_issue_id(self.config_entry.entry_id))
+        forget_history_failures(self.hass, self.config_entry.entry_id)

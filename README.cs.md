@@ -70,9 +70,11 @@ zašedlé. Náklady počítá sama integrace:
 - Portál cenu neposkytuje. Najdete ji na faktuře nebo v ceníku vodárny.
 - První cena platí pro celou dosavadní spotřebu. Při pozdější změně vyplňte také den, od
   kterého nová cena platí. Může být v minulosti i v budoucnosti. Bez něj platí nová cena
-  od chvíle zadání.
+  od chvíle zadání do další plánované změny.
 - Cena se zadaným dnem nahradí všechny ceny zadané pro pozdější dny. Tak opravíte
-  i změnu zadanou pozdě.
+  i změnu zadanou pozdě. Poslední změnu přesunete na jiný den tak, že zadáte stejnou cenu
+  s novým dnem. Plánovanou změnu zrušíte zadáním současné ceny se dnem této změny.
+- Možnosti integrace vypisují všechny dosud zadané ceny.
 - Chybnou cenu opravíte pro celou historii tak, že pole vymažete, uložíte a zadáte správnou.
   Dřívější změny ceny se tím zapomenou.
 - Pevné roční poplatky se nezapočítávají. Cena je společná pro všechny vodoměry účtu.

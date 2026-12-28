@@ -49,7 +49,7 @@ class PortalConnectionError(PortalError):
 
 
 class PortalAuthError(PortalError):
-    """The portal did not accept the login. Do not retry without the user."""
+    """The portal did not accept the login. Repeated only after allow_login()."""
 
 
 class PortalFormatError(PortalError):

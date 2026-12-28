@@ -105,12 +105,14 @@ async def test_reauth(hass, entry, portal):
 async def test_reconfigure(hass, entry, portal):
     result = await entry.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
-    portal.login.side_effect = PortalAuthError("x")
     new = {"email": " B@example.com ", "password": "new"}
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], new)
-    assert result["errors"] == {"base": "invalid_auth"}
-    assert (entry.data["email"], entry.data["password"]) == (EMAIL, PASSWORD)
-    portal.login.side_effect = None
+    # Another account must have a smart meter too.
+    for error, key in ((PortalAuthError("x"), "invalid_auth"), (PortalNoDataError("x"), "no_meters")):
+        portal.get.side_effect = error
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], new)
+        assert result["errors"] == {"base": key}
+        assert (entry.data["email"], entry.data["password"]) == (EMAIL, PASSWORD)
+    portal.get.side_effect = None
     result = await hass.config_entries.flow.async_configure(result["flow_id"], new)
     assert result["reason"] == "reconfigure_successful"
     assert (entry.data["email"], entry.data["password"]) == ("B@example.com", "new")
@@ -157,6 +159,29 @@ async def test_options(hass, entry, portal):
     # Applied at once, without restarting Home Assistant.
     assert list(entry.runtime_data.data) == ["A 1"]
     assert 12 <= entry.runtime_data.update_interval.total_seconds() / 3600 < 12.2
+
+
+async def test_planned_price_in_options(hass, entry, portal, freezer):
+    freezer.move_to("2026-12-20T12:00:00+00:00")
+    await hass.config.async_set_time_zone("Europe/Prague")
+    hass.config.currency = "CZK"
+    prices = [{"from": None, "price": 100}, {"from": "2026-12-31T23:00:00+00:00", "price": 120.5}]
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "prices": prices})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["description_placeholders"] == {"prices": "100, 120.5 (2027-01-01) CZK/m³"}
+    price = next(key for key in result["data_schema"].schema if key == "price_per_m3")
+    assert price.description == {"suggested_value": 100}
+    # A day without a price must not erase the prices.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"interval_hours": 6, "price_valid_from": "2027-02-01"})
+    assert result["errors"] == {"price_per_m3": "price_missing"}
+    assert entry.options["prices"] == prices
+    # Saving another setting keeps the planned price.
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {"interval_hours": 12, "price_per_m3": 100})
+    await hass.async_block_till_done()
+    assert (entry.options["interval_hours"], entry.options["prices"]) == (12, prices)
 
 
 async def test_options_with_one_meter_or_offline(hass, entry, portal):

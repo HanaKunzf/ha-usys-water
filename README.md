@@ -71,9 +71,11 @@ greyed out. The integration calculates the costs itself:
   list.
 - The first price covers all past use. For a later change, also fill in the day from which
   the new price is valid. It can be in the past or in the future. Without a day, the new
-  price applies from now on.
+  price applies from now until the next planned change.
 - A price with a day replaces all prices entered for later days. That also corrects a change
-  entered late.
+  entered late. To move the latest change to another day, enter the same price with the new
+  day. To cancel a planned change, enter the current price with the day of that change.
+- The options list all prices entered so far.
 - To correct a wrong price for the whole history, clear the field, save, and enter the right
   one. Earlier price changes are then forgotten.
 - Fixed yearly charges are not included. All meters of one account share the price.
